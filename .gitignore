@@ -1,0 +1,27 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# .NET build output
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+
+# Release bundle / build artifacts
+*.tar.gz
+
+# BACnet runtime capture output
+captures/
+
+# Dependencies
+node_modules/
+**/.venv/
+.venv/
+
+# Logs & temp
+*.log
+*.tmp
+
+# Claude Code transient runtime state (keep config, ignore session data)
+.claude/session-state/
