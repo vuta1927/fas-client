@@ -25,3 +25,4 @@ node_modules/
 
 # Claude Code transient runtime state (keep config, ignore session data)
 .claude/session-state/
+.claude/hooks/.logs/

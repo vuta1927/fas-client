@@ -15,11 +15,9 @@ public enum FasStatus { Normal, PreAlarm, Alarm, Fault, Supervisory, Active, Unk
 /// </summary>
 public static class AlarmInterpreter
 {
-    // BACnetLifeSafetyState codes (ASHRAE 135). quiet(0) + active(7) handled separately.
-    private static readonly HashSet<uint> LsAlarm = new() { 2, 5, 9, 12, 15, 20, 21 }; // alarm/*-alarm
-    private static readonly HashSet<uint> LsPreAlarm = new() { 1, 4 };                 // pre-alarm variants
-    private static readonly HashSet<uint> LsFault = new() { 3 };                        // fault
-    private static readonly HashSet<uint> LsSupervisory = new() { 22, 23 };             // supervisory
+    // LifeSafetyState codes emitted by the HON-CGW-MBB gateway (per its BACnet PICS,
+    // "Life Safety Point/Zone" table). The gateway uses ONLY these six values:
+    //   0 IssQuiet=Normal  1 IssPreAlarm  2 IssAlarm  3 IssFault  7 IssActive  22 IssSupervisory
 
     /// <summary>
     /// Decide the fire-alarm status. Present_Value drives the fine-grained result; a
@@ -54,28 +52,48 @@ public static class AlarmInterpreter
         {
             case BacnetObjectTypes.OBJECT_LIFE_SAFETY_POINT:
             case BacnetObjectTypes.OBJECT_LIFE_SAFETY_ZONE:
-                if (LsAlarm.Contains(pv)) return FasStatus.Alarm;
-                if (LsFault.Contains(pv)) return FasStatus.Fault;
-                if (LsPreAlarm.Contains(pv)) return FasStatus.PreAlarm;
-                if (LsSupervisory.Contains(pv)) return FasStatus.Supervisory;
-                if (pv == 7) return FasStatus.Active;   // active but not an alarm state
-                return FasStatus.Normal;                // quiet(0) and other benign states
+                // Direct LifeSafetyState -> status map, exactly per the gateway PICS.
+                return pv switch
+                {
+                    2 => FasStatus.Alarm,        // IssAlarm (fire/security/process/medical/panic)
+                    1 => FasStatus.PreAlarm,     // IssPreAlarm
+                    3 => FasStatus.Fault,        // IssFault (trouble / disabled)
+                    22 => FasStatus.Supervisory, // IssSupervisory
+                    7 => FasStatus.Active,       // IssActive (non-fire activation) — not an alarm
+                    _ => FasStatus.Normal        // 0 IssQuiet + any unexpected code
+                };
 
             case BacnetObjectTypes.OBJECT_MULTI_STATE_INPUT:
             case BacnetObjectTypes.OBJECT_MULTI_STATE_OUTPUT:
             case BacnetObjectTypes.OBJECT_MULTI_STATE_VALUE:
+                // Prefer the object's own Alarm_Values/Fault_Values (authoritative, and the
+                // ONLY correct source for special MSVs like MASTER ALARM whose encoding differs
+                // from the generic table, e.g. Alarm_Values={3}, Fault_Values={2,4}).
                 if (meta != null && meta.HasStateTables)
                 {
                     if (meta.AlarmValues.Contains(pv)) return FasStatus.Alarm;
                     if (meta.FaultValues.Contains(pv)) return FasStatus.Fault;
-                    return FasStatus.Normal; // state known-good (not in either table)
+                    return FasStatus.Normal; // known-good (not in either table)
                 }
-                return FasStatus.Unknown;   // no Alarm_Values read -> can't decide from PV alone
+                // No tables read -> fall back to the gateway's generic multi-state PV semantics
+                // (PICS "Multi-State" table): 1=Normal, 2=Alarm, 3=Fault(trouble), 4=Disabled.
+                return pv switch
+                {
+                    2 => FasStatus.Alarm,
+                    3 => FasStatus.Fault,
+                    4 => FasStatus.Fault, // device/zone disabled (out-of-service) — treat as trouble
+                    _ => FasStatus.Normal // 1 = Normal
+                };
 
-            case BacnetObjectTypes.OBJECT_BINARY_INPUT:
             case BacnetObjectTypes.OBJECT_BINARY_OUTPUT:
             case BacnetObjectTypes.OBJECT_BINARY_VALUE:
-                return pv == 1 ? FasStatus.Alarm : FasStatus.Normal; // assumes normal polarity
+                // Per PICS: active = "Non-Fire Activation" / "Activation" — an output/relay firing,
+                // NOT a fire alarm. Report Active so it doesn't masquerade as a detector alarm.
+                return pv == 1 ? FasStatus.Active : FasStatus.Normal;
+
+            case BacnetObjectTypes.OBJECT_BINARY_INPUT:
+                // Not emitted by this gateway; defensive generic mapping (1 = active/alarm).
+                return pv == 1 ? FasStatus.Alarm : FasStatus.Normal;
 
             default:
                 return FasStatus.Unknown;
